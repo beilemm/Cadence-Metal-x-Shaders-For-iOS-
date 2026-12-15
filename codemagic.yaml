@@ -239,6 +239,42 @@ workflows:
           ( cd "$W/classes" && zip -q -X -r "$ROOT/$OUT" fabric.mod.json dev )
           unzip -l "$OUT" | grep -E "ShimInstaller|fabric.mod.json|natives/"
 
+      - name: Add FPS unlock (render rate independent of the screen refresh rate)
+        script: |
+          set -e
+          OUT=$(ls build/*-ios.jar | head -1)
+          ROOT="$PWD"
+          W=build/unlock
+          rm -rf "$W" && mkdir -p "$W/natives" "$W/stub/net/fabricmc/loader/api/entrypoint" "$W/classes"
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -dynamiclib -fobjc-arc -Wall \
+            -install_name "@rpath/libmcopt_unlock.dylib" \
+            -framework UIKit -framework QuartzCore -framework Metal -framework Foundation \
+            -o "$W/natives/libmcopt_unlock.dylib" mcopt_unlock.m
+          codesign -f -s - "$W/natives/libmcopt_unlock.dylib"
+          codesign -v "$W/natives/libmcopt_unlock.dylib"
+          printf 'package net.fabricmc.loader.api.entrypoint;\npublic interface PreLaunchEntrypoint { void onPreLaunch(); }\n' \
+            > "$W/stub/net/fabricmc/loader/api/entrypoint/PreLaunchEntrypoint.java"
+          javac --release 17 -d "$W/classes" \
+            "$W/stub/net/fabricmc/loader/api/entrypoint/PreLaunchEntrypoint.java" UnlockLoader.java
+          rm -rf "$W/classes/net"
+          unzip -p "$OUT" fabric.mod.json > "$W/fabric.mod.json"
+          python3 - "$W/fabric.mod.json" <<'PYEOF'
+          import json, sys
+          p = sys.argv[1]
+          d = json.load(open(p, encoding="utf-8"))
+          pre = d.setdefault("entrypoints", {}).setdefault("preLaunch", [])
+          if isinstance(pre, str):
+              pre = [pre]
+          if "mcopt.unlock.UnlockLoader" not in pre:
+              pre.append("mcopt.unlock.UnlockLoader")
+          d["entrypoints"]["preLaunch"] = pre
+          json.dump(d, open(p, "w", encoding="utf-8"), indent="\t")
+          PYEOF
+          cp "$W/fabric.mod.json" "$W/classes/fabric.mod.json"
+          cp -R "$W/natives" "$W/classes/natives"
+          ( cd "$W/classes" && zip -q -X -r "$ROOT/$OUT" fabric.mod.json mcopt natives/libmcopt_unlock.dylib )
+          unzip -l "$OUT" | grep -E "libmcopt_unlock|UnlockLoader|fabric.mod.json"
+
       - name: Export the main library (libmcmetal.dylib)
         script: |
           set -e
